@@ -20,6 +20,18 @@ import java.util.regex.Pattern;
  * Turns a document into chunks: sections from {@link MarkdownStructureParser}, small sibling sections merged,
  * blocks packed greedily up to {@code target-tokens}, oversized blocks split, every chunk prefixed with its path.
  *
+ * <p><b>Path of a chunk</b> ({@link Chunk#section()} and the first line of {@link Chunk#content()}) is the common
+ * section of all the text in the chunk: the path of the section whose text comes first. Headings that start
+ * inside the chunk stay in the body as lines ("## Options", "### TopK"), where they were in the document.
+ * Both regrouping rules follow it:
+ * <ul>
+ *   <li>small sibling leaves merged together get their parent's path, their headings go into the body;</li>
+ *   <li>a parent's small own text put in front of its first child's first body makes that chunk the parent's:
+ *       parent path, then the parent text, the child's heading line and the child's text. The child's other
+ *       bodies keep the child's path, so chunks of one section may differ in path, and each path is honest
+ *       about its own chunk. In a chain ("## A" text, "### B" text, "#### C") the path is A's.</li>
+ * </ul>
+ *
  * <p>Token sizes of blocks come from the parser and are counted once; the tokenizer is called again only for
  * text that is new (a heading turned into a block, a piece of a split block, a whole chunk for the final check),
  * so chunking a document stays linear in its length.
@@ -67,32 +79,29 @@ public class MarkdownChunker {
         List<Unit> units = mergeSiblings(parser.parse(title, doc.text()));
 
         List<Chunk> chunks = new ArrayList<>();
-        // Small own text of a parent, waiting for the first body of its first child. In a chain of parents
-        // ("## A" text, "### B" text, "#### C") it grows: A's text, B's heading line, B's text
-        List<Block> carried = List.of();
-        List<String> carriedPath = null;   // path of the last parent whose text is carried
+        Carried carried = null;   // small parent text waiting for the first body of its first child
         for (Unit unit : units) {
             Section section = unit.section();
             List<Block> own = section.blocks();
             if (unit.parent()) {
-                List<Block> candidate = carried.isEmpty() ? own : withHeading(carried, section, carriedPath, own);
+                Carried candidate = carried == null
+                        ? (own.isEmpty() ? null : new Carried(own, section.headingPath(), section.headingPath()))
+                        : carried.extendedWith(section, withHeading(carried, section, own));
                 // Carried on while still small; an empty parent ("## Options" right before "### TopK") adds its heading only
-                if (!candidate.isEmpty() && (own.isEmpty() || tokens(candidate) < props.minTokens())) {
+                if (candidate != null && (own.isEmpty() || tokens(candidate.blocks()) < props.minTokens())) {
                     carried = candidate;
-                    carriedPath = section.headingPath();
                     continue;
                 }
             }
             List<String> bodies = bodies(section.headingPath(), own, sourceId);
-            if (!carried.isEmpty()) {
-                bodies = glueCarried(carried, carriedPath, section, bodies, chunks, sourceId);
-                carried = List.of();
-                carriedPath = null;
+            if (carried != null) {
+                bodies = glueCarried(carried, section, bodies, chunks, sourceId);
+                carried = null;
             }
             addChunks(chunks, section.headingPath(), bodies, sourceId);
         }
-        if (!carried.isEmpty()) {
-            addChunks(chunks, carriedPath, bodies(carriedPath, carried, sourceId), sourceId);
+        if (carried != null) {
+            addChunks(chunks, carried.leadPath(), bodies(carried.leadPath(), carried.blocks(), sourceId), sourceId);
         }
         if (chunks.isEmpty()) {
             // Only headings, no content blocks: still a document (decided 2026-10-24: stub pages are never dropped)
@@ -159,26 +168,41 @@ public class MarkdownChunker {
     }
 
     /**
+     * Small own text of a parent on its way to the first child. In a chain of parents ("## A" text, "### B" text,
+     * "#### C") it grows: A's text, B's heading line, B's text.
+     *
+     * @param leadPath       path of the section whose text comes first: the path of the chunk it ends up in
+     * @param lastParentPath path of the last parent added: a merged group of that parent's children has the same
+     *                       path, which tells that no heading line is needed in front of the group
+     */
+    private record Carried(List<Block> blocks, List<String> leadPath, List<String> lastParentPath) {
+
+        Carried extendedWith(Section parent, List<Block> extended) {
+            return new Carried(extended, leadPath, parent.headingPath());
+        }
+    }
+
+    /**
      * Rule 1: puts the carried parent text, then the child's heading line, in front of the child's first body,
      * if the whole content still fits max-tokens; counted on the real content string, since this is the chunk
-     * as it will be stored. Otherwise the carried text becomes chunks of its own, under the parent path, and
-     * the child's bodies stay as they were: no attempt to re-pack or to cut a split piece further.
+     * as it will be stored. That chunk gets the lead path (see the class Javadoc) and is added here; the child's
+     * other bodies keep the child's path. If it does not fit, the carried text becomes chunks of its own under
+     * the lead path, and the child's bodies stay as they were: no re-packing, no cutting a split piece further.
      *
-     * @return the child's bodies, the first one possibly with the carried text
+     * @return the child's bodies still to be added
      */
-    private List<String> glueCarried(List<Block> carried, List<String> carriedPath, Section child,
-                                     List<String> bodies, List<Chunk> chunks, String sourceId) {
+    private List<String> glueCarried(Carried carried, Section child, List<String> bodies,
+                                     List<Chunk> chunks, String sourceId) {
+        String leadPath = breadcrumb(carried.leadPath());
         if (!bodies.isEmpty()) {
-            List<Block> lead = withHeading(carried, child, carriedPath, List.of());
-            String first = join(lead) + BODY_SEPARATOR + bodies.getFirst();
-            String content = prefix(breadcrumb(child.headingPath())) + first;
+            String first = join(withHeading(carried, child, List.of())) + BODY_SEPARATOR + bodies.getFirst();
+            String content = prefix(leadPath) + first;
             if (tokenCounter.count(content) <= props.maxTokens()) {
-                List<String> glued = new ArrayList<>(bodies);
-                glued.set(0, first);
-                return glued;
+                chunks.add(newChunk(chunks.size(), leadPath, content, sourceId));
+                return bodies.subList(1, bodies.size());
             }
         }
-        addChunks(chunks, carriedPath, bodies(carriedPath, carried, sourceId), sourceId);
+        addChunks(chunks, carried.leadPath(), bodies(carried.leadPath(), carried.blocks(), sourceId), sourceId);
         return bodies;
     }
 
@@ -186,9 +210,9 @@ public class MarkdownChunker {
      * carried + the heading line of {@code section} + {@code blocks}. A merged group of the parent's children has
      * the parent's own path and already starts with its members' headings: no extra heading line for it.
      */
-    private List<Block> withHeading(List<Block> carried, Section section, List<String> carriedPath, List<Block> blocks) {
-        List<Block> result = new ArrayList<>(carried);
-        if (!section.headingPath().equals(carriedPath)) {
+    private List<Block> withHeading(Carried carried, Section section, List<Block> blocks) {
+        List<Block> result = new ArrayList<>(carried.blocks());
+        if (!section.headingPath().equals(carried.lastParentPath())) {
             result.add(headingBlock(section));
         }
         result.addAll(blocks);

@@ -71,10 +71,10 @@ class MarkdownChunkerTest {
         assertThat(chunks).extracting(Chunk::section).containsExactly("Doc › A", "Doc › A › A1", "Doc › B");
     }
 
-    // --- rule 1: small parent text goes into the first body of the first child ---------------------------------------------------
+    // --- rule 1: small parent text goes into the first body of the first child, under the parent's path --------
 
     @Test
-    void smallParentTextIsGluedIntoFirstChildBeforeItsHeading() {
+    void smallParentTextIsGluedIntoFirstChildUnderParentPath() {
         List<Chunk> chunks = chunker.chunk(doc("Doc", """
                 ## Options
                 Shared options below.
@@ -84,30 +84,34 @@ class MarkdownChunkerTest {
                 ### Seed
                 """ + words("s", 10)));
 
-        assertThat(chunks).extracting(Chunk::section).containsExactly("Doc › Options › TopK", "Doc › Options › Seed");
+        // The chunk starts with the text of Options, so its path is Options; TopK's heading stays in the body
+        assertThat(chunks).extracting(Chunk::section).containsExactly("Doc › Options", "Doc › Options › Seed");
         assertThat(chunks.getFirst().content())
-                .isEqualTo("Doc › Options › TopK\n\nShared options below.\n\n### TopK\n\n" + words("k", 10));
+                .isEqualTo("Doc › Options\n\nShared options below.\n\n### TopK\n\n" + words("k", 10));
     }
 
     @Test
     void parentTextStaysAloneWhenFirstBodyCannotTakeIt() {
-        // path 5 + parent 3 + "### TopK" 2 + first body 21 = 31 > 30
-        List<Chunk> chunks = chunker.chunk(doc("Doc", "## Options\nShared options below.\n### TopK\n" + words("k", 21)));
+        // parent path 3 + parent 3 + "### TopK" 2 + first body 23 = 31 > 30
+        List<Chunk> chunks = chunker.chunk(doc("Doc", "## Options\nShared options below.\n### TopK\n" + words("k", 23)));
 
         assertThat(chunks).extracting(Chunk::section).containsExactly("Doc › Options", "Doc › Options › TopK");
     }
 
     @Test
-    void parentTextGoesIntoFirstBodyOfLargeChildOnly() {
-        // The child as a whole (36 tokens) is above max-tokens, but its first body (12) has room
+    void splitChildFirstBodyTakesParentPathOtherBodiesKeepChildPath() {
+        // The child (36 tokens) is packed into three bodies of 12; only the first one gets the parent text
         String child = words("k", 12) + "\n\n" + words("m", 12) + "\n\n" + words("n", 12);
 
         List<Chunk> chunks = chunker.chunk(doc("Doc", "## Options\nShared options below.\n### TopK\n" + child));
 
-        assertThat(chunks).extracting(Chunk::section).containsOnly("Doc › Options › TopK").hasSize(3);
-        assertThat(chunks.getFirst().content())
-                .isEqualTo("Doc › Options › TopK\n\nShared options below.\n\n### TopK\n\n" + words("k", 12));
-        assertThat(chunks.get(1).content()).isEqualTo("Doc › Options › TopK\n\n" + words("m", 12));
+        assertThat(chunks).extracting(Chunk::section)
+                .containsExactly("Doc › Options", "Doc › Options › TopK", "Doc › Options › TopK");
+        assertThat(chunks).extracting(Chunk::content).containsExactly(
+                "Doc › Options\n\nShared options below.\n\n### TopK\n\n" + words("k", 12),
+                "Doc › Options › TopK\n\n" + words("m", 12),
+                "Doc › Options › TopK\n\n" + words("n", 12));
+        assertThat(chunks).extracting(Chunk::index).containsExactly(0, 1, 2);
     }
 
     @Test
@@ -118,25 +122,27 @@ class MarkdownChunkerTest {
     }
 
     @Test
-    void parentTextTravelsDownTheChainOfFirstChildren() {
+    void parentTextTravelsDownTheChainUnderPathOfFirstParent() {
         List<Chunk> chunks = chunker.chunk(doc("Doc", "## A\na1 a2\n### B\nb1\n#### C\n" + words("c", 5)));
 
         assertThat(chunks).singleElement().satisfies(chunk -> {
-            assertThat(chunk.section()).isEqualTo("Doc › A › B › C");
-            assertThat(chunk.content()).isEqualTo("Doc › A › B › C\n\na1 a2\n\n### B\n\nb1\n\n#### C\n\n" + words("c", 5));
+            // The text of A comes first: A's path, B and C stay heading lines in the body
+            assertThat(chunk.section()).isEqualTo("Doc › A");
+            assertThat(chunk.content()).isEqualTo("Doc › A\n\na1 a2\n\n### B\n\nb1\n\n#### C\n\n" + words("c", 5));
         });
     }
 
     @Test
-    void textBeforeFirstHeadingIsGluedIntoIt() {
+    void textBeforeFirstHeadingIsGluedIntoItUnderTitle() {
         List<Chunk> chunks = chunker.chunk(doc("Doc", "Intro line.\n# Setup\n" + words("s", 10)));
 
-        assertThat(chunks).singleElement().extracting(Chunk::section).isEqualTo("Doc › Setup");
-        assertThat(chunks.getFirst().content()).startsWith("Doc › Setup\n\nIntro line.\n\n# Setup\n\n");
+        assertThat(chunks).singleElement().extracting(Chunk::section).isEqualTo("Doc");
+        assertThat(chunks.getFirst().content()).startsWith("Doc\n\nIntro line.\n\n# Setup\n\n");
     }
 
     @Test
     void parentTextGoesBeforeMergedGroupOfItsChildrenWithoutExtraHeading() {
+        // The group already has P's path, so the path is the same either way
         List<Chunk> chunks = chunker.chunk(doc("Doc", "## P\np1\n### X\nx1\n### Y\ny1"));
 
         assertThat(chunks).singleElement().satisfies(chunk -> {
