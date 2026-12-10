@@ -1,4 +1,4 @@
-# Shared by the one-shot tools (export-issues, preview-issues, preview-docs), see spring.profiles.group
+# Shared by the one-shot tools (export-issues, preview-issues, preview-docs, preview-chunks), see spring.profiles.group
 # in application.yml. They run once and exit, and need neither a web server nor Postgres.
 spring:
   main:

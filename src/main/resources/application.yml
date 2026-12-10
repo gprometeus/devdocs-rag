@@ -8,6 +8,7 @@ spring:
       export-issues: oneshot
       preview-issues: oneshot
       preview-docs: oneshot
+      preview-chunks: oneshot
 
   threads:
     virtual:
