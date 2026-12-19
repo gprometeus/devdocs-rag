@@ -36,7 +36,7 @@ import java.util.regex.Pattern;
  * text that is new (a heading turned into a block, a piece of a split block, a whole chunk for the final check),
  * so chunking a document stays linear in its length.
  *
- * <p>Stateless singleton: anything that belongs to one document (sourceId for logs, running index)
+ * <p>Stateless singleton: anything that belongs to one document (its label for logs, running index)
  * travels through parameters or local variables, never through fields.
  */
 @Component
@@ -75,7 +75,8 @@ public class MarkdownChunker {
     public List<Chunk> chunk(SourceDocument doc) {
         // An issue may have no title; "" lets its "# Issue #N" h1 take the root of the path (see MarkdownStructureParser)
         String title = doc.title() == null ? "" : doc.title();
-        String sourceId = doc.sourceId();
+        // For logs only. The type is part of it: a bare "4392" does not say that it is an issue number
+        String docLabel = doc.sourceType() + ":" + doc.sourceId();
         List<Unit> units = mergeSiblings(parser.parse(title, doc.text()));
 
         List<Chunk> chunks = new ArrayList<>();
@@ -93,20 +94,20 @@ public class MarkdownChunker {
                     continue;
                 }
             }
-            List<String> bodies = bodies(section.headingPath(), own, sourceId);
+            List<String> bodies = bodies(section.headingPath(), own, docLabel);
             if (carried != null) {
-                bodies = glueCarried(carried, section, bodies, chunks, sourceId);
+                bodies = glueCarried(carried, section, bodies, chunks, docLabel);
                 carried = null;
             }
-            addChunks(chunks, section.headingPath(), bodies, sourceId);
+            addChunks(chunks, section.headingPath(), bodies, docLabel);
         }
         if (carried != null) {
-            addChunks(chunks, carried.leadPath(), bodies(carried.leadPath(), carried.blocks(), sourceId), sourceId);
+            addChunks(chunks, carried.leadPath(), bodies(carried.leadPath(), carried.blocks(), docLabel), docLabel);
         }
         if (chunks.isEmpty()) {
             // Only headings, no content blocks: still a document (decided 2026-10-24: stub pages are never dropped)
             String path = breadcrumb(List.of(title));
-            chunks.add(newChunk(0, path, prefix(path) + doc.text().strip(), sourceId));
+            chunks.add(newChunk(0, path, prefix(path) + doc.text().strip(), docLabel));
         }
         return List.copyOf(chunks);
     }
@@ -192,17 +193,17 @@ public class MarkdownChunker {
      * @return the child's bodies still to be added
      */
     private List<String> glueCarried(Carried carried, Section child, List<String> bodies,
-                                     List<Chunk> chunks, String sourceId) {
+                                     List<Chunk> chunks, String docLabel) {
         String leadPath = breadcrumb(carried.leadPath());
         if (!bodies.isEmpty()) {
             String first = join(withHeading(carried, child, List.of())) + BODY_SEPARATOR + bodies.getFirst();
             String content = prefix(leadPath) + first;
             if (tokenCounter.count(content) <= props.maxTokens()) {
-                chunks.add(newChunk(chunks.size(), leadPath, content, sourceId));
+                chunks.add(newChunk(chunks.size(), leadPath, content, docLabel));
                 return bodies.subList(1, bodies.size());
             }
         }
-        addChunks(chunks, carried.leadPath(), bodies(carried.leadPath(), carried.blocks(), sourceId), sourceId);
+        addChunks(chunks, carried.leadPath(), bodies(carried.leadPath(), carried.blocks(), docLabel), docLabel);
         return bodies;
     }
 
@@ -220,7 +221,7 @@ public class MarkdownChunker {
     }
 
     /** Bodies of one section: the path takes its share of both limits. */
-    private List<String> bodies(List<String> headingPath, List<Block> blocks, String sourceId) {
+    private List<String> bodies(List<String> headingPath, List<Block> blocks, String docLabel) {
         if (blocks.isEmpty()) {
             return List.of();   // a parent heading right before its subheading: its path lives on in the children
         }
@@ -230,14 +231,14 @@ public class MarkdownChunker {
         // such chunks are reported by the final check
         int budget = Math.max(props.maxTokens() - prefixTokens, props.minTokens());
         int target = Math.min(Math.max(props.targetTokens() - prefixTokens, props.minTokens()), budget);
-        return pack(blocks, budget, target, sourceId);
+        return pack(blocks, budget, target, docLabel);
     }
 
-    private void addChunks(List<Chunk> chunks, List<String> headingPath, List<String> bodies, String sourceId) {
+    private void addChunks(List<Chunk> chunks, List<String> headingPath, List<String> bodies, String docLabel) {
         String path = breadcrumb(headingPath);
         String prefix = prefix(path);
         for (String body : bodies) {
-            chunks.add(newChunk(chunks.size(), path, prefix + body, sourceId));
+            chunks.add(newChunk(chunks.size(), path, prefix + body, docLabel));
         }
     }
 
@@ -260,7 +261,7 @@ public class MarkdownChunker {
      * @param budget hard limit for a body: blocks above it go through {@link #splitOversized}
      * @param target soft goal for a body: a new body starts when the next block would cross it
      */
-    List<String> pack(List<Block> blocks, int budget, int target, String sourceId) {
+    List<String> pack(List<Block> blocks, int budget, int target, String docLabel) {
         int separatorTokens = tokenCounter.count(BODY_SEPARATOR);
         List<Body> bodies = new ArrayList<>();
         List<Block> current = new ArrayList<>();
@@ -281,7 +282,7 @@ public class MarkdownChunker {
                     current.removeLast();
                 }
                 emit(bodies, current, currentStartsWithOverlap);
-                List<Block> pieces = splitOversized(block, budget - reserve, sourceId);
+                List<Block> pieces = splitOversized(block, budget - reserve, docLabel);
                 for (int p = 0; p < pieces.size(); p++) {
                     Block piece = pieces.get(p);
                     bodies.add(new Body(p == 0 && intro != null ? List.of(intro, piece) : List.of(piece), false));
@@ -331,17 +332,17 @@ public class MarkdownChunker {
      *   <li>PARAGRAPH: lines, a line above the budget by sentences, a sentence above it by characters.</li>
      * </ul>
      */
-    List<Block> splitOversized(Block block, int budget, String sourceId) {
+    List<Block> splitOversized(Block block, int budget, String docLabel) {
         if (block.type() == BlockType.PARAGRAPH) {
             List<String> lines = Arrays.asList(block.text().split(LINE_SEPARATOR, -1));
             Function<String, List<String>> bySentences = line -> greedy(
                     Arrays.asList(SENTENCE_END.split(line)), WORD_SEPARATOR, budget,
-                    sentence -> splitByCharacters(sentence, budget, sourceId));
+                    sentence -> splitByCharacters(sentence, budget, docLabel));
             return greedy(lines, LINE_SEPARATOR, budget, bySentences).stream()
                     .map(text -> new Block(BlockType.PARAGRAPH, text, null, tokenCounter.count(text)))
                     .toList();
         }
-        return splitFenced(block, budget, sourceId);
+        return splitFenced(block, budget, docLabel);
     }
 
     static String breadcrumb(List<String> headingPath) {
@@ -359,12 +360,12 @@ public class MarkdownChunker {
      * The final check counts exactly the embedded string: block sizes do not add up to it (the tokenizer merges
      * characters across a join differently, and the separators cost tokens), so only this number is the truth.
      */
-    private Chunk newChunk(int index, String section, String content, String sourceId) {
+    private Chunk newChunk(int index, String section, String content, String docLabel) {
         int tokenCount = tokenCounter.count(content);
         if (tokenCount > props.maxTokens()) {
             oversizedChunks.increment();
             log.warn("Chunk {} of {} has {} tokens, above max-tokens {} (section: {})",
-                    index, sourceId, tokenCount, props.maxTokens(), section);
+                    index, docLabel, tokenCount, props.maxTokens(), section);
         }
         return new Chunk(index, section, content, tokenCount);
     }
@@ -506,7 +507,7 @@ public class MarkdownChunker {
 
     // --- splitting --------------------------------------------------------------------------------------------
 
-    private List<Block> splitFenced(Block block, int budget, String sourceId) {
+    private List<Block> splitFenced(Block block, int budget, String docLabel) {
         List<Line> lines = MarkdownFences.scan(block.text());
         String opening = lines.getFirst().text();
         // The parser closes every block it emits; this covers a Block built elsewhere
@@ -527,8 +528,8 @@ public class MarkdownChunker {
         int contentBudget = Math.max(budget - frameTokens, 1);
 
         List<String> pieces = greedy(content, LINE_SEPARATOR, contentBudget,
-                line -> splitByCharacters(line, contentBudget, sourceId));
-        log.debug("Split a {} block of {} tokens in {} into {} pieces", block.type(), block.tokens(), sourceId, pieces.size());
+                line -> splitByCharacters(line, contentBudget, docLabel));
+        log.debug("Split a {} block of {} tokens in {} into {} pieces", block.type(), block.tokens(), docLabel, pieces.size());
         return pieces.stream()
                 .map(piece -> head + LINE_SEPARATOR + piece + LINE_SEPARATOR + closing)
                 .map(text -> new Block(block.type(), text, block.fenceInfo(), tokenCounter.count(text)))
@@ -575,9 +576,9 @@ public class MarkdownChunker {
      * The cut is estimated from the line's characters per token and shrunk until it fits, so each piece costs
      * a couple of tokenizer calls instead of one call per character.
      */
-    private List<String> splitByCharacters(String text, int budget, String sourceId) {
+    private List<String> splitByCharacters(String text, int budget, String docLabel) {
         log.warn("A line of {} characters in {} does not fit {} tokens, cutting it by characters",
-                text.length(), sourceId, budget);
+                text.length(), docLabel, budget);
         double charsPerToken = (double) text.length() / Math.max(tokenCounter.count(text), 1);
         List<String> pieces = new ArrayList<>();
         int start = 0;

@@ -204,7 +204,7 @@ class MarkdownChunkerTest {
         chunker.chunk(doc(words("t", 40), "a b"));   // the path alone is above max-tokens
 
         assertThat(meters.counter("devdocs.chunking.oversized").count()).isEqualTo(1);
-        assertThat(output).contains("WARN").contains("doc.adoc").contains("above max-tokens 30");
+        assertThat(output).contains("WARN").contains("DOC:doc.adoc").contains("above max-tokens 30");
     }
 
     // --- pack() ------------------------------------------------------------------------------------------------
@@ -348,6 +348,16 @@ class MarkdownChunkerTest {
                 .allSatisfy(piece -> assertThat(piece.tokens()).isLessThanOrEqualTo(20));
         assertThat(String.join("", innerLines(pieces))).isEqualTo(json);
         assertThat(output).contains("WARN").contains("4884").contains("cutting it by characters");
+    }
+
+    @Test
+    void characterCutWarningNamesDocumentByTypeAndId(CapturedOutput output) {
+        SourceDocument issue = new SourceDocument(SourceType.ISSUE, "4392", "https://example/4392", "Bug", "v1",
+                "# Bug\n" + "x".repeat(400));
+
+        chunker(CHARS).chunk(issue);
+
+        assertThat(output).contains("characters in ISSUE:4392 does not fit");
     }
 
     @Test
