@@ -1,0 +1,5 @@
+# The ingest profile runs once and exits (IngestRunner). Unlike the "oneshot" tools it needs Postgres,
+# so it is not in that group: only the web server is turned off.
+spring:
+  main:
+    web-application-type: none

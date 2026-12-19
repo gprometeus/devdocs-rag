@@ -28,6 +28,8 @@ dependencies {
 	implementation("org.springframework.ai:spring-ai-starter-model-ollama")
 	// Rust HF tokenizers via JNI: counts tokens exactly as the bge-m3 embedding model does
 	implementation("ai.djl.huggingface:tokenizers:0.39.0")
+	// PGvector: typed JDBC binding for the pgvector `vector` column (no text formatting/CAST in SQL)
+	implementation("com.pgvector:pgvector:0.1.6")
 	runtimeOnly("org.flywaydb:flyway-database-postgresql")
 	runtimeOnly("org.postgresql:postgresql")
 	testImplementation("org.springframework.boot:spring-boot-starter-actuator-test")
@@ -41,6 +43,13 @@ dependencies {
 	testImplementation("org.testcontainers:testcontainers-ollama")
 	testImplementation("org.testcontainers:testcontainers-postgresql")
 	testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+// Mockito mocks classes through an instrumentation agent. Since JDK 21 attaching it at runtime prints a warning,
+// and a future JDK will refuse it, so the agent is passed on the command line as the Mockito docs recommend
+val mockitoAgent = configurations.create("mockitoAgent")
+dependencies {
+	mockitoAgent("org.mockito:mockito-core") { isTransitive = false }
 }
 
 dependencyManagement {
@@ -65,6 +74,8 @@ tasks.bootJar {
 tasks.withType<Test> {
 	useJUnitPlatform()
 	jvmArgs(nativeAccess)
+	// Resolved lazily, at execution time, so the configuration phase stays cheap
+	jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-javaagent:${mockitoAgent.singleFile}") })
 	testLogging {
 		// CI=true is set by GitHub Actions, GitLab CI and most other CI servers; there passed tests would flood the log
 		val ci = System.getenv("CI") != null

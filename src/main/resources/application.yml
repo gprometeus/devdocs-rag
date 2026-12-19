@@ -15,7 +15,8 @@ spring:
       enabled: true   # LLM calls are long blocking I/O, a good fit for virtual threads
 
   datasource:
-    url: jdbc:postgresql://localhost:5432/rag
+    # reWriteBatchedInserts: the driver sends a JDBC batch as one multi-row INSERT
+    url: jdbc:postgresql://localhost:5432/rag?reWriteBatchedInserts=true
     username: rag
     password: rag
 
@@ -33,9 +34,11 @@ spring:
         temperature: 0.2
         num-ctx: 8192               # default 2048 is too small for RAG; 8k is the limit for 6 GB VRAM
         think: false                # no reasoning trace for RAG answers, saves tokens and latency
-        keep_alive: 30m
+        keep-alive: 30m
       embedding:
         model: bge-m3
+        keep-alive: 10m   # keep the model in VRAM between batches
+        truncate: false   # a text above the context window is an error, not a silently truncated vector
 
 management:
   endpoints:
@@ -77,3 +80,8 @@ devdocs:
     max-tokens: 800       # hard ceiling: no chunk is ever larger
     min-tokens: 80        # smaller chunks are merged with their siblings
     overlap-tokens: 60    # overlap between chunks within one section
+  ingestion:
+    limit: 0              # ingest only the first N documents (smoke run); 0 = all
+    embedding:
+      batch-max-items: 32
+      batch-max-tokens: 8192

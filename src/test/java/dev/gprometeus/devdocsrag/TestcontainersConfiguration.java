@@ -13,7 +13,7 @@ import org.testcontainers.utility.DockerImageName;
  * models could not serve requests anyway. The native Ollama from application.yml is used instead.
  */
 @TestConfiguration(proxyBeanMethods = false)
-class TestcontainersConfiguration {
+public class TestcontainersConfiguration {
 
 	@Bean
 	@ServiceConnection
